@@ -1,16 +1,16 @@
 import json
 import os
 import random
-import zipfile
 import tempfile
 import time
+import zipfile
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
 import requests
+from fake_useragent import UserAgent
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
-from fake_useragent import UserAgent
 
 
 # -----------------------------
@@ -20,231 +20,212 @@ PROXY_FILE = "proxy.txt"
 
 MULTI_OS = ["Windows", "Linux", "Ubuntu", "Chrome OS", "Mac OS X"]
 
-# URL для проверки прокси (можно заменить на любой стабильный)
 TEST_URL = "https://api.ipify.org/?format=json"
-TEST_TIMEOUT_SEC = 8
+TEST_TIMEOUT_SEC = 10
 
-# Сколько максимум попыток сделать (если 1000 строк — можно оставить 1000)
 MAX_TRIES = 5
 
-# Оставлять ли окно Chrome открытым после окончания скрипта
-DETACH_BROWSER = True
-
+DETACH_BROWSER = True  # оставить окно Chrome открытым после завершения скрипта
+HEADLESS = False       # headless может ломать расширения/авторизацию — лучше False при отладке
 
 # -----------------------------
-# Модели и парсинг
+# Модель прокси
 # -----------------------------
 @dataclass(frozen=True)
-class ProxyLine:
-    raw: str
-    username: str
-    password: str
+class Proxy:
     host: str
     port: int
+    username: Optional[str] = None
+    password: Optional[str] = None
 
     @property
-    def proxy_url_http(self) -> str:
-        # requests понимает http://user:pass@host:port
-        return f"http://{self.username}:{self.password}@{self.host}:{self.port}"
+    def has_auth(self) -> bool:
+        return bool(self.username) and bool(self.password)
 
-    @property
-    def hostport(self) -> str:
-        return f"{self.host}:{self.port}"
+    def as_requests_proxy(self) -> dict:
+        # requests принимает http/https прокси. Для ipify (https) нам нужен и https.
+        if self.has_auth:
+            auth = f"{self.username}:{self.password}@"
+        else:
+            auth = ""
+        p = f"http://{auth}{self.host}:{self.port}"
+        return {"http": p, "https": p}
+
+    def as_chrome_proxy_server(self) -> str:
+        # В Chrome задаём только host:port (без логина), логин/пароль — через расширение.
+        return f"http://{self.host}:{self.port}"
 
 
-def parse_proxy_line(line: str) -> Optional[ProxyLine]:
+def parse_proxy_line(line: str) -> Optional[Proxy]:
     """
-    Формат строки: login:password@ip:port
+    Поддерживаем форматы:
+      1) host:port
+      2) user:pass@host:port
+      3) user:pass:host:port
     """
     s = line.strip()
     if not s or s.startswith("#"):
         return None
 
-    try:
-        creds, addr = s.split("@", 1)
-        username, password = creds.split(":", 1)
-        host, port_str = addr.split(":", 1)
-        port = int(port_str)
-        return ProxyLine(raw=s, username=username, password=password, host=host, port=port)
-    except Exception:
-        # Невалидная строка
-        return None
+    # user:pass@host:port
+    m = re.match(r"^(?P<u>[^:@\s]+):(?P<p>[^@\s]+)@(?P<h>[^:\s]+):(?P<port>\d+)$", s)
+    if m:
+        return Proxy(m.group("h"), int(m.group("port")), m.group("u"), m.group("p"))
+
+    # user:pass:host:port
+    m = re.match(r"^(?P<u>[^:\s]+):(?P<p>[^:\s]+):(?P<h>[^:\s]+):(?P<port>\d+)$", s)
+    if m:
+        return Proxy(m.group("h"), int(m.group("port")), m.group("u"), m.group("p"))
+
+    # host:port
+    m = re.match(r"^(?P<h>[^:\s]+):(?P<port>\d+)$", s)
+    if m:
+        return Proxy(m.group("h"), int(m.group("port")))
+
+    return None
 
 
-def load_proxies(path: str) -> List[ProxyLine]:
+def load_proxies(path: str) -> List[Proxy]:
     if not os.path.exists(path):
-        raise FileNotFoundError(f"Не найден файл {path}")
-
-    proxies: List[ProxyLine] = []
+        raise FileNotFoundError(f"Не найден файл с прокси: {path}")
+    proxies: List[Proxy] = []
     with open(path, "r", encoding="utf-8") as f:
         for line in f:
             p = parse_proxy_line(line)
             if p:
                 proxies.append(p)
-
     if not proxies:
-        raise ValueError("В proxy.txt не найдено ни одной валидной строки вида login:password@ip:port")
-
+        raise RuntimeError("В proxy.txt не найдено ни одного валидного прокси.")
     return proxies
 
 
 # -----------------------------
-# Проверка прокси
+# Проверка прокси (requests)
 # -----------------------------
-def check_proxy(proxy: ProxyLine) -> Tuple[bool, str]:
-    """
-    Проверяем прокси через requests: если ответ 200 и в body есть ip — считаем ок.
-    """
-    proxies = {
-        "http": proxy.proxy_url_http,
-        #"https": proxy.proxy_url_http,  # многие http-proxy работают и для https CONNECT
-    }
-
+def test_proxy_requests(proxy: Proxy) -> Tuple[bool, str]:
     try:
-        r = requests.get(TEST_URL, proxies=proxies, timeout=TEST_TIMEOUT_SEC)
-        if r.status_code != 200:
-            return False, f"HTTP {r.status_code}"
-        # просто проверим, что это похоже на json с ip
-        text = r.text.strip()
-        if "ip" in text:
-            return True, text
-        return True, text
-    except requests.exceptions.ProxyError as e:
-        return False, f"ProxyError: {e}"
-    except requests.exceptions.ConnectTimeout:
-        return False, "ConnectTimeout"
-    except requests.exceptions.ReadTimeout:
-        return False, "ReadTimeout"
+        r = requests.get(TEST_URL, proxies=proxy.as_requests_proxy(), timeout=TEST_TIMEOUT_SEC)
+        r.raise_for_status()
+        return True, r.text.strip()
     except Exception as e:
-        return False, f"Error: {e}"
+        return False, str(e)
 
 
 # -----------------------------
-# Расширение Chrome (MV3) для прокси с авторизацией
+# Расширение MV2 только для Proxy-Auth
 # -----------------------------
-def build_proxy_extension_mv3(proxy: ProxyLine) -> str:
+def build_auth_extension_mv2(username: str, password: str) -> str:
     """
-    Создаёт ZIP-расширение (MV3) в temp-папке и возвращает путь к .zip
+    Делает MV2-расширение, которое отвечает на 407 Proxy Authentication Required
+    через webRequest.onAuthRequired и отдаёт креды.
+
+    ВАЖНО: прокси как таковой мы задаём флагом --proxy-server.
+    Это обходной путь, который обычно работает стабильнее, чем proxy API в расширении.
     """
     manifest = {
-        "name": "Proxy Auth Extension (MV3)",
+        "name": "Proxy Auth Helper (MV2)",
         "version": "1.0.0",
-        "manifest_version": 3,
-        "permissions": ["proxy", "storage", "webRequest", "webRequestAuthProvider"],
-        "host_permissions": ["<all_urls>"],
-        "background": {"service_worker": "background.js"},
+        "manifest_version": 2,
+        "permissions": [
+            "webRequest",
+            "webRequestBlocking",
+            "<all_urls>"
+        ],
+        "background": {
+            "scripts": ["background.js"],
+            "persistent": True
+        }
     }
 
     background_js = f"""
-chrome.runtime.onInstalled.addListener(() => {{
-  chrome.proxy.settings.set({{
-    value: {{
-      mode: "fixed_servers",
-      rules: {{
-        singleProxy: {{
-          scheme: "http",
-          host: "{proxy.host}",
-          port: {proxy.port}
-        }},
-        bypassList: ["localhost", "127.0.0.1"]
-      }}
-    }},
-    scope: "regular"
-  }});
-}});
+var username = {json.dumps(username)};
+var password = {json.dumps(password)};
 
 chrome.webRequest.onAuthRequired.addListener(
-  (details) => {{
-    return {{
-      authCredentials: {{
-        username: "{proxy.username}",
-        password: "{proxy.password}"
-      }}
-    }};
+  function(details) {{
+    // Если это прокси-аутентификация, chrome обычно ставит isProxy=true
+    if (details.isProxy) {{
+      return {{ authCredentials: {{ username: username, password: password }} }};
+    }}
   }},
-  {{ urls: ["<all_urls>"] }},
+  {{urls: ["<all_urls>"]}},
   ["blocking"]
 );
 """
 
-    tmp_dir = tempfile.mkdtemp(prefix="proxy_ext_")
-    zip_path = os.path.join(tmp_dir, "proxy_auth_ext.zip")
-
-    with zipfile.ZipFile(zip_path, "w") as z:
+    tmp_dir = tempfile.mkdtemp(prefix="proxy_auth_ext_")
+    ext_path = os.path.join(tmp_dir, "proxy_auth_mv2.zip")
+    with zipfile.ZipFile(ext_path, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
         z.writestr("background.js", background_js)
-
-    return zip_path
+    return ext_path
 
 
 # -----------------------------
-# Запуск Selenium
+# Запуск Chrome
 # -----------------------------
-def start_chrome_with_proxy(proxy: ProxyLine) -> webdriver.Chrome:
-    ext_zip = build_proxy_extension_mv3(proxy)
-
+def start_chrome_with_proxy(proxy: Proxy) -> webdriver.Chrome:
     options = Options()
-    ua = UserAgent(os=MULTI_OS)
 
-    random_ua = ua.random
+    # UA
+    try:
+        ua = UserAgent(os=MULTI_OS).random
+        options.add_argument(f"--user-agent={ua}")
+    except Exception:
+        pass
+
+    # ВАЖНО: прокси задаём ДО запуска браузера — тогда первый запрос уже пойдёт через прокси.
+    options.add_argument(f"--proxy-server={proxy.as_chrome_proxy_server()}")
+
+    # Убираем возможный bypass (иногда помогает, если в системе есть PAC/исключения)
+    options.add_argument("--proxy-bypass-list=<-loopback>")
+
+    if HEADLESS:
+        # в новых Chrome лучше headless=new
+        options.add_argument("--headless=new")
 
     if DETACH_BROWSER:
         options.add_experimental_option("detach", True)
 
-    # (опционально) чуть меньше "палевных" признаков автоматизации:
-    options.add_argument("--disable-blink-features=AutomationControlled")
-    options.add_experimental_option("excludeSwitches", ["enable-automation"])
-    options.add_experimental_option("useAutomationExtension", False)
-    options.add_argument(f"--user-agent={random_ua}")
+    # Если есть auth — подключаем расширение только для onAuthRequired
+    if proxy.has_auth:
+        ext_zip = build_auth_extension_mv2(proxy.username, proxy.password)
+        options.add_extension(ext_zip)
 
-    # Подключаем расширение с прокси-авторизацией
-    options.add_extension(ext_zip)
+    # Можно добавить свой профиль, если нужно
+    # options.add_argument(r'--user-data-dir=C:\path\to\profile')
 
     driver = webdriver.Chrome(options=options)
 
-    # (опционально) убираем navigator.webdriver
-    driver.execute_cdp_cmd(
-        "Page.addScriptToEvaluateOnNewDocument",
-        {"source": "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"},
-    )
-
+    # Дадим Chrome/расширению пару секунд, чтобы подняться до первых ручных действий.
+    time.sleep(2.0)
     return driver
 
 
-# -----------------------------
-# Основной сценарий
-# -----------------------------
-def main():
+def main() -> None:
     proxies = load_proxies(PROXY_FILE)
-
-    # Чтобы брать "случайную строку" и не повторяться — перемешаем список
     random.shuffle(proxies)
 
-    tries = min(MAX_TRIES, len(proxies))
-    last_error = None
+    last_err = None
+    for i, p in enumerate(proxies[:MAX_TRIES], start=1):
+        ok, info = test_proxy_requests(p)
+        if ok:
+            print(f"[{i}/{MAX_TRIES}] Проверка прокси через requests OK: {info}")
+            print(f"✅ Выбран прокси: {p.host}:{p.port} (auth={'yes' if p.has_auth else 'no'})")
+            driver = start_chrome_with_proxy(p)
 
-    for i in range(tries):
-        proxy = proxies[i]
-        ok, info = check_proxy(proxy)
+            # Проверяем в Chrome
+            driver.get(TEST_URL)
+            print("🌐 Chrome открыл страницу проверки IP. Сравни IP в окне и из requests выше.")
+            print("Chrome запущен. Можно пользоваться вручную.")
+            return
+        else:
+            print(f"[{i}/{MAX_TRIES}] Прокси не прошёл проверку: {info}")
+            last_err = info
 
-        print(f"[{i+1}/{tries}] Проверка {proxy.raw} -> {'OK' if ok else 'FAIL'} ({info})")
-
-        if not ok:
-            last_error = info
-            continue
-
-        print(f"✅ Найден рабочий прокси: {proxy.raw}")
-        print("🚀 Запускаю Chrome через Selenium...")
-
-        driver = start_chrome_with_proxy(proxy)
-        driver.get("https://api.ipify.org/?format=json")
-        print("Chrome запущен. Можно пользоваться вручную.")
-
-        # Если DETACH_BROWSER=True, то скрипт может завершаться — браузер останется.
-        return
-
-    raise RuntimeError(f"Не удалось найти рабочий прокси за {tries} попыток. Последняя ошибка: {last_error}")
+    raise RuntimeError(f"Не удалось найти рабочий прокси за {MAX_TRIES} попыток. Последняя ошибка: {last_err}")
 
 
 if __name__ == "__main__":
+    import re
     main()
