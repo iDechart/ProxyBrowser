@@ -18,6 +18,8 @@ from fake_useragent import UserAgent
 # -----------------------------
 PROXY_FILE = "proxy.txt"
 
+MULTI_OS = ["Windows", "Linux", "Ubuntu", "Chrome OS", "Mac OS X"]
+
 # URL для проверки прокси (можно заменить на любой стабильный)
 TEST_URL = "https://api.ipify.org/?format=json"
 TEST_TIMEOUT_SEC = 8
@@ -95,7 +97,7 @@ def check_proxy(proxy: ProxyLine) -> Tuple[bool, str]:
     """
     proxies = {
         "http": proxy.proxy_url_http,
-        "https": proxy.proxy_url_http,  # многие http-proxy работают и для https CONNECT
+        #"https": proxy.proxy_url_http,  # многие http-proxy работают и для https CONNECT
     }
 
     try:
@@ -182,7 +184,7 @@ def start_chrome_with_proxy(proxy: ProxyLine) -> webdriver.Chrome:
     ext_zip = build_proxy_extension_mv3(proxy)
 
     options = Options()
-    ua = UserAgent()
+    ua = UserAgent(os=MULTI_OS)
 
     random_ua = ua.random
 
