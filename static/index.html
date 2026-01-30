@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ProxyBrowser</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+
+        body {
+            font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+            background: #0f0f0f;
+            color: #e0e0e0;
+            min-height: 100vh;
+        }
+
+        .container {
+            max-width: 900px;
+            margin: 0 auto;
+            padding: 24px;
+        }
+
+        h1 {
+            font-size: 24px;
+            font-weight: 600;
+            margin-bottom: 24px;
+            color: #fff;
+        }
+
+        h1 span { color: #6c8cff; }
+
+        /* Status panel */
+        .status-panel {
+            background: #1a1a1a;
+            border: 1px solid #2a2a2a;
+            border-radius: 12px;
+            padding: 20px;
+            margin-bottom: 20px;
+        }
+
+        .status-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 16px;
+        }
+
+        .status-item label {
+            display: block;
+            font-size: 12px;
+            color: #888;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            margin-bottom: 4px;
+        }
+
+        .status-item .value {
+            font-size: 14px;
+            color: #fff;
+            word-break: break-all;
+        }
+
+        .status-item .value.ip { font-family: monospace; font-size: 18px; color: #6c8cff; }
+
+        .connection-dot {
+            display: inline-block;
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            margin-right: 6px;
+        }
+
+        .connection-dot.connected { background: #4caf50; }
+        .connection-dot.disconnected { background: #f44336; }
+
+        /* Counters */
+        .counters {
+            display: flex;
+            gap: 12px;
+            margin-bottom: 20px;
+        }
+
+        .counter {
+            flex: 1;
+            background: #1a1a1a;
+            border: 1px solid #2a2a2a;
+            border-radius: 8px;
+            padding: 12px;
+            text-align: center;
+        }
+
+        .counter .num {
+            font-size: 28px;
+            font-weight: 700;
+        }
+
+        .counter .lbl {
+            font-size: 11px;
+            color: #888;
+            text-transform: uppercase;
+            margin-top: 4px;
+        }
+
+        .counter.available .num { color: #4caf50; }
+        .counter.used .num { color: #6c8cff; }
+        .counter.bad .num { color: #f44336; }
+
+        /* Buttons */
+        .controls {
+            display: flex;
+            gap: 12px;
+            margin-bottom: 20px;
+        }
+
+        .btn {
+            flex: 1;
+            padding: 14px 20px;
+            border: none;
+            border-radius: 8px;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.15s;
+        }
+
+        .btn:hover:not(:disabled) { transform: translateY(-1px); }
+        .btn:active:not(:disabled) { transform: translateY(0); }
+        .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+        .btn-proxy { background: #6c8cff; color: #fff; }
+        .btn-proxy:hover:not(:disabled) { background: #5a7af0; }
+
+        .btn-ua { background: #2a2a2a; color: #e0e0e0; border: 1px solid #3a3a3a; }
+        .btn-ua:hover:not(:disabled) { background: #333; }
+
+        .btn-both { background: #4caf50; color: #fff; }
+        .btn-both:hover:not(:disabled) { background: #43a047; }
+
+        .btn-relaunch { background: #ff9800; color: #fff; }
+        .btn-relaunch:hover:not(:disabled) { background: #f57c00; }
+
+        .btn.loading { position: relative; color: transparent; }
+        .btn.loading::after {
+            content: "";
+            position: absolute;
+            top: 50%; left: 50%;
+            width: 18px; height: 18px;
+            margin: -9px 0 0 -9px;
+            border: 2px solid rgba(255,255,255,0.3);
+            border-top-color: #fff;
+            border-radius: 50%;
+            animation: spin 0.6s linear infinite;
+        }
+
+        @keyframes spin { to { transform: rotate(360deg); } }
+
+        /* Proxy table */
+        .table-section {
+            background: #1a1a1a;
+            border: 1px solid #2a2a2a;
+            border-radius: 12px;
+            overflow: hidden;
+            margin-bottom: 20px;
+        }
+
+        .table-section h2 {
+            font-size: 14px;
+            padding: 12px 16px;
+            border-bottom: 1px solid #2a2a2a;
+            color: #aaa;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+
+        th {
+            text-align: left;
+            font-size: 11px;
+            color: #666;
+            text-transform: uppercase;
+            padding: 8px 16px;
+            border-bottom: 1px solid #222;
+        }
+
+        td {
+            padding: 10px 16px;
+            font-size: 13px;
+            font-family: monospace;
+            border-bottom: 1px solid #1f1f1f;
+        }
+
+        tr:last-child td { border-bottom: none; }
+
+        .badge {
+            display: inline-block;
+            padding: 2px 8px;
+            border-radius: 4px;
+            font-size: 11px;
+            font-family: sans-serif;
+            font-weight: 600;
+        }
+
+        .badge.active { background: rgba(76,175,80,0.15); color: #4caf50; }
+        .badge.available { background: rgba(255,255,255,0.06); color: #888; }
+        .badge.used { background: rgba(108,140,255,0.15); color: #6c8cff; }
+        .badge.bad { background: rgba(244,67,54,0.15); color: #f44336; }
+
+        /* Event log */
+        .log-section {
+            background: #1a1a1a;
+            border: 1px solid #2a2a2a;
+            border-radius: 12px;
+            overflow: hidden;
+        }
+
+        .log-section h2 {
+            font-size: 14px;
+            padding: 12px 16px;
+            border-bottom: 1px solid #2a2a2a;
+            color: #aaa;
+        }
+
+        .log-entries {
+            max-height: 200px;
+            overflow-y: auto;
+            padding: 8px 16px;
+        }
+
+        .log-entry {
+            font-size: 12px;
+            font-family: monospace;
+            padding: 4px 0;
+            color: #888;
+        }
+
+        .log-entry .time { color: #555; }
+        .log-entry .action { color: #6c8cff; }
+        .log-entry .action.marked_bad { color: #f44336; }
+
+        .empty-msg {
+            text-align: center;
+            color: #555;
+            padding: 20px;
+            font-size: 13px;
+        }
+
+        /* Notification */
+        .notification {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            padding: 12px 20px;
+            border-radius: 8px;
+            font-size: 13px;
+            font-weight: 500;
+            opacity: 0;
+            transform: translateY(-10px);
+            transition: all 0.3s;
+            z-index: 100;
+        }
+
+        .notification.show { opacity: 1; transform: translateY(0); }
+        .notification.success { background: #1b5e20; color: #a5d6a7; }
+        .notification.error { background: #b71c1c; color: #ef9a9a; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Proxy<span>Browser</span></h1>
+
+        <!-- Status panel -->
+        <div class="status-panel">
+            <div class="status-grid">
+                <div class="status-item">
+                    <label>Current IP</label>
+                    <div class="value ip" id="currentIp">—</div>
+                </div>
+                <div class="status-item">
+                    <label>Current Proxy</label>
+                    <div class="value" id="currentProxy">—</div>
+                </div>
+                <div class="status-item">
+                    <label>User-Agent</label>
+                    <div class="value" id="currentUa">—</div>
+                </div>
+                <div class="status-item">
+                    <label>Status</label>
+                    <div class="value" id="connectionStatus">
+                        <span class="connection-dot disconnected" id="statusDot"></span>
+                        <span id="statusText">Connecting...</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Counters -->
+        <div class="counters">
+            <div class="counter available">
+                <div class="num" id="countAvailable">0</div>
+                <div class="lbl">Available</div>
+            </div>
+            <div class="counter used">
+                <div class="num" id="countUsed">0</div>
+                <div class="lbl">Used</div>
+            </div>
+            <div class="counter bad">
+                <div class="num" id="countBad">0</div>
+                <div class="lbl">Bad</div>
+            </div>
+        </div>
+
+        <!-- Controls -->
+        <div class="controls">
+            <button class="btn btn-proxy" id="btnProxy" onclick="switchProxy()">Switch Proxy</button>
+            <button class="btn btn-ua" id="btnUa" onclick="switchUa()">Switch UA</button>
+            <button class="btn btn-both" id="btnBoth" onclick="switchBoth()">Switch Both</button>
+            <button class="btn btn-relaunch" id="btnRelaunch" onclick="relaunchBrowser()">Relaunch</button>
+        </div>
+
+        <!-- Proxy table -->
+        <div class="table-section">
+            <h2>Proxy Pool</h2>
+            <table>
+                <thead>
+                    <tr>
+                        <th>Proxy</th>
+                        <th>Status</th>
+                    </tr>
+                </thead>
+                <tbody id="proxyTable">
+                    <tr><td colspan="2" class="empty-msg">Loading...</td></tr>
+                </tbody>
+            </table>
+        </div>
+
+        <!-- Event log -->
+        <div class="log-section">
+            <h2>Event Log</h2>
+            <div class="log-entries" id="logEntries">
+                <div class="empty-msg">No events yet</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="notification" id="notification"></div>
+
+    <script src="/static/app.js"></script>
+</body>
+</html>
