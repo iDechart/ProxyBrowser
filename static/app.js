@@ -135,6 +135,7 @@ async function apiCall(url, btn) {
 function switchProxy() { apiCall("/switch-proxy", "btnProxy"); }
 function switchUa() { apiCall("/switch-ua", "btnUa"); }
 function switchBoth() { apiCall("/switch-both", "btnBoth"); }
+function clearCache() { apiCall("/clear-cache", "btnClear"); }
 function relaunchBrowser() { apiCall("/relaunch", "btnRelaunch"); }
 
 // --- Notification ---

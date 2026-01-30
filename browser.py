@@ -83,6 +83,28 @@ class BrowserController:
             logger.warning(f"Failed to get IP: {e}")
             return None
 
+    def clear_cache(self):
+        """Clear browser cache, cookies, and storage via CDP."""
+        if not self.is_alive:
+            raise RuntimeError("Browser is not running")
+
+        self._driver.execute_cdp_cmd("Network.clearBrowserCache", {})
+        self._driver.execute_cdp_cmd("Network.clearBrowserCookies", {})
+        self._driver.execute_cdp_cmd(
+            "Storage.clearDataForOrigin",
+            {"origin": "*", "storageTypes": "all"},
+        )
+        # Close extra tabs to free memory
+        handles = self._driver.window_handles
+        if len(handles) > 1:
+            for h in handles[1:]:
+                self._driver.switch_to.window(h)
+                self._driver.close()
+            self._driver.switch_to.window(handles[0])
+
+        self._driver.get("about:blank")
+        logger.info("Browser cache, cookies, and storage cleared")
+
     def close(self):
         if self._driver:
             try:

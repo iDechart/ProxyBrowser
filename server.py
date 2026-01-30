@@ -164,6 +164,21 @@ async def switch_both():
     })
 
 
+@app.post("/clear-cache")
+async def clear_cache():
+    if not browser or not browser.is_alive:
+        return JSONResponse({"error": "Browser is not running"}, status_code=400)
+
+    loop = asyncio.get_event_loop()
+    try:
+        await loop.run_in_executor(None, browser.clear_cache)
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+    await broadcast_status()
+    return JSONResponse({"status": "cache_cleared"})
+
+
 @app.post("/relaunch")
 async def relaunch_browser():
     loop = asyncio.get_event_loop()
